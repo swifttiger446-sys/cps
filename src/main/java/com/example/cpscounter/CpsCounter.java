@@ -10,6 +10,7 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C0APacketAnimation;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.MovingObjectPosition;
 import net.minecraftforge.client.ClientCommandHandler;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -31,13 +32,14 @@ import java.io.IOException;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-@Mod(modid = "cpscounter", name = "CPS Counter", version = "1.4",
+@Mod(modid = "cpscounter", name = "CPS Counter", version = "1.5",
      clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
 public class CpsCounter {
 
     private static final ConcurrentLinkedQueue<Long> leftClicks = new ConcurrentLinkedQueue<Long>();
     private static final ConcurrentLinkedQueue<Long> rightClicks = new ConcurrentLinkedQueue<Long>();
     private static volatile long lastRightNano = 0L;
+    private static volatile long lastMiningNano = 0L;
 
     private static int curL = 0, curR = 0;
 
@@ -95,13 +97,27 @@ public class CpsCounter {
         curR = prune(rightClicks, now);
     }
 
-    private static boolean isMiningBlock() {
+    // true se o jogador esta quebrando bloco agora
+    private static boolean miningNow() {
         try {
             Minecraft mc = Minecraft.getMinecraft();
-            return mc.playerController != null && mc.playerController.getIsHittingBlock();
+            if (mc.playerController != null && mc.playerController.getIsHittingBlock()) return true;
+            MovingObjectPosition mop = mc.objectMouseOver;
+            return mc.gameSettings.keyBindAttack.isKeyDown()
+                    && mop != null
+                    && mop.typeOfHit == MovingObjectPosition.MovingObjectType.BLOCK;
         } catch (Throwable t) {
             return false;
         }
+    }
+
+    private static boolean isMiningBlock() {
+        if (miningNow()) {
+            lastMiningNano = System.nanoTime();
+            return true;
+        }
+        // pequena folga: o pacote pode ser enviado logo depois do jogo parar de quebrar
+        return System.nanoTime() - lastMiningNano < 100000000L;
     }
 
     private static String text() {
@@ -179,6 +195,9 @@ public class CpsCounter {
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent e) {
+        // mantem o registro de "quebrando bloco" atualizado a cada tick
+        if (miningNow()) lastMiningNano = System.nanoTime();
+
         if (e.phase == TickEvent.Phase.END && openMoveScreen) {
             openMoveScreen = false;
             Minecraft.getMinecraft().displayGuiScreen(new MoveScreen());
