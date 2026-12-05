@@ -2,6 +2,7 @@ package com.example.cpscounter;
 
 import io.netty.channel.*;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.command.CommandBase;
@@ -30,7 +31,7 @@ import java.io.IOException;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
-@Mod(modid = "cpscounter", name = "CPS Counter", version = "1.2",
+@Mod(modid = "cpscounter", name = "CPS Counter", version = "1.4",
      clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
 public class CpsCounter {
 
@@ -38,15 +39,15 @@ public class CpsCounter {
     private static final ConcurrentLinkedQueue<Long> rightClicks = new ConcurrentLinkedQueue<Long>();
     private static volatile long lastRightNano = 0L;
 
-    private static int peakL = 0, peakR = 0;
     private static int curL = 0, curR = 0;
 
     private static boolean enabled = true;
+    private static boolean background = true;
     private static boolean openMoveScreen = false;
     private static int hudX = 5, hudY = 5;
     private static KeyBinding toggleKey;
 
-    // ---------- configuracao (posicao salva) ----------
+    // ---------- configuracao ----------
 
     private static File cfgFile() {
         return new File(Minecraft.getMinecraft().mcDataDir, "config/cpscounter.properties");
@@ -62,6 +63,7 @@ public class CpsCounter {
             hudX = Integer.parseInt(p.getProperty("x", "5"));
             hudY = Integer.parseInt(p.getProperty("y", "5"));
             enabled = Boolean.parseBoolean(p.getProperty("enabled", "true"));
+            background = Boolean.parseBoolean(p.getProperty("background", "true"));
         } catch (Exception ignored) { }
     }
 
@@ -73,6 +75,7 @@ public class CpsCounter {
             p.setProperty("x", String.valueOf(hudX));
             p.setProperty("y", String.valueOf(hudY));
             p.setProperty("enabled", String.valueOf(enabled));
+            p.setProperty("background", String.valueOf(background));
             FileOutputStream out = new FileOutputStream(f);
             try { p.store(out, "CPS Counter"); } finally { out.close(); }
         } catch (Exception ignored) { }
@@ -90,17 +93,31 @@ public class CpsCounter {
         long now = System.currentTimeMillis();
         curL = prune(leftClicks, now);
         curR = prune(rightClicks, now);
-        if (curL > peakL) peakL = curL;
-        if (curR > peakR) peakR = curR;
     }
 
-    private static String lineL() { return "Esq: " + curL + " (pico " + peakL + ")"; }
-    private static String lineR() { return "Dir: " + curR + " (pico " + peakR + ")"; }
+    private static boolean isMiningBlock() {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            return mc.playerController != null && mc.playerController.getIsHittingBlock();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
-    private static void drawHud(int x, int y) {
+    private static String text() {
+        return "[" + curL + " | " + curR + "] CPS";
+    }
+
+    private static int boxW() {
+        return Minecraft.getMinecraft().fontRendererObj.getStringWidth(text());
+    }
+
+    private static void drawHud(int x, int y, boolean forceBg) {
         Minecraft mc = Minecraft.getMinecraft();
-        mc.fontRendererObj.drawStringWithShadow(lineL(), x, y, 0xFFFFFF);
-        mc.fontRendererObj.drawStringWithShadow(lineR(), x, y + 10, 0xFFFFFF);
+        if (background || forceBg) {
+            Gui.drawRect(x - 2, y - 2, x + boxW() + 2, y + 10, 0x90000000);
+        }
+        mc.fontRendererObj.drawStringWithShadow(text(), x, y, 0xFFFFFF);
     }
 
     private static void msg(String text) {
@@ -126,7 +143,7 @@ public class CpsCounter {
 
         ClientCommandHandler.instance.registerCommand(new CommandBase() {
             public String getCommandName() { return "cps"; }
-            public String getCommandUsage(ICommandSender s) { return "/cps [on|off|move|reset]"; }
+            public String getCommandUsage(ICommandSender s) { return "/cps [on|off|bg|move|reset]"; }
             public int getRequiredPermissionLevel() { return 0; }
             public boolean canCommandSenderUseCommand(ICommandSender s) { return true; }
             public void processCommand(ICommandSender s, String[] args) {
@@ -135,12 +152,15 @@ public class CpsCounter {
                     enabled = true; saveConfig(); s.addChatMessage(new ChatComponentText(estado()));
                 } else if (a.equals("off")) {
                     enabled = false; saveConfig(); s.addChatMessage(new ChatComponentText(estado()));
+                } else if (a.equals("bg")) {
+                    background = !background; saveConfig();
+                    s.addChatMessage(new ChatComponentText("\u00a7bCPS fundo: " + (background ? "\u00a7aligado" : "\u00a7cdesligado")));
                 } else if (a.equals("move")) {
                     enabled = true;
                     openMoveScreen = true;
                 } else if (a.equals("reset")) {
-                    hudX = 5; hudY = 5; saveConfig();
-                    s.addChatMessage(new ChatComponentText("\u00a7bCPS: \u00a7aposicao resetada"));
+                    hudX = 5; hudY = 5; background = true; saveConfig();
+                    s.addChatMessage(new ChatComponentText("\u00a7bCPS: \u00a7aposicao e fundo resetados"));
                 } else {
                     enabled = !enabled; saveConfig(); s.addChatMessage(new ChatComponentText(estado()));
                 }
@@ -157,7 +177,6 @@ public class CpsCounter {
         }
     }
 
-    // A tela de mover precisa abrir um tick depois do comando
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent e) {
         if (e.phase == TickEvent.Phase.END && openMoveScreen) {
@@ -174,12 +193,11 @@ public class CpsCounter {
                 @Override
                 public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
                     if (msg instanceof C08PacketPlayerBlockPlacement) {
-                        // clique direito / colocar bloco / fastplace
                         rightClicks.add(System.currentTimeMillis());
                         lastRightNano = System.nanoTime();
                     } else if (msg instanceof C0APacketAnimation) {
-                        // colocar bloco tambem manda um swing logo depois; esse nao e clique esquerdo
-                        if (System.nanoTime() - lastRightNano > 10000000L) {
+                        // ignora swing de colocar bloco e swing de quebrar bloco
+                        if (System.nanoTime() - lastRightNano > 10000000L && !isMiningBlock()) {
                             leftClicks.add(System.currentTimeMillis());
                         }
                     }
@@ -193,17 +211,14 @@ public class CpsCounter {
     public void onDisconnect(FMLNetworkEvent.ClientDisconnectionFromServerEvent e) {
         leftClicks.clear();
         rightClicks.clear();
-        peakL = 0;
-        peakR = 0;
     }
 
     @SubscribeEvent
     public void onRender(RenderGameOverlayEvent.Text e) {
         update();
         if (!enabled) return;
-        // enquanto a tela de mover esta aberta, ela mesma desenha o contador
         if (Minecraft.getMinecraft().currentScreen instanceof MoveScreen) return;
-        drawHud(hudX, hudY);
+        drawHud(hudX, hudY, false);
     }
 
     // ---------- tela para arrastar o contador ----------
@@ -215,15 +230,10 @@ public class CpsCounter {
         @Override
         public boolean doesGuiPauseGame() { return false; }
 
-        private int boxW() {
-            return Math.max(fontRendererObj.getStringWidth(lineL()), fontRendererObj.getStringWidth(lineR()));
-        }
-
         @Override
         public void drawScreen(int mouseX, int mouseY, float partialTicks) {
             update();
-            drawRect(hudX - 2, hudY - 2, hudX + boxW() + 2, hudY + 20, 0x90000000);
-            drawHud(hudX, hudY);
+            drawHud(hudX, hudY, true);
             String hint = "Arraste o contador com o mouse. ESC para salvar.";
             drawCenteredString(fontRendererObj, hint, width / 2, height / 2, 0xFFFF55);
             super.drawScreen(mouseX, mouseY, partialTicks);
@@ -233,7 +243,7 @@ public class CpsCounter {
         protected void mouseClicked(int mouseX, int mouseY, int button) throws IOException {
             if (button == 0
                     && mouseX >= hudX - 2 && mouseX <= hudX + boxW() + 2
-                    && mouseY >= hudY - 2 && mouseY <= hudY + 20) {
+                    && mouseY >= hudY - 2 && mouseY <= hudY + 10) {
                 dragging = true;
                 offX = mouseX - hudX;
                 offY = mouseY - hudY;
@@ -245,7 +255,7 @@ public class CpsCounter {
         protected void mouseClickMove(int mouseX, int mouseY, int button, long timeSinceLastClick) {
             if (dragging) {
                 hudX = Math.max(0, Math.min(width - boxW(), mouseX - offX));
-                hudY = Math.max(0, Math.min(height - 20, mouseY - offY));
+                hudY = Math.max(0, Math.min(height - 10, mouseY - offY));
             }
         }
 
