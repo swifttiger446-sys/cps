@@ -12,8 +12,8 @@ base {
     archivesName.set("cpscounter")
 }
 
-java {
-    toolchain.languageVersion.set(JavaLanguageVersion.of(8))
+tasks.withType<JavaCompile> {
+    options.release.set(8)
 }
 
 loom {
